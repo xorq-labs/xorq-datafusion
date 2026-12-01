@@ -135,8 +135,9 @@ static PYTHON_GATE: PythonGate = PythonGate {
 };
 
 /// Permission to be inside Python from a thread Python does not own; returned
-/// on drop.
-struct GateTicket;
+/// on drop. Only [`enter_python`] makes one: dropping a ticket that was never
+/// counted would underflow `in_flight`.
+pub(crate) struct GateTicket(());
 
 impl Drop for GateTicket {
     fn drop(&mut self) {
@@ -150,13 +151,24 @@ impl Drop for GateTicket {
 }
 
 /// A ticket, or `None` once [`quiesce_python_pulls`] has closed the gate.
-fn enter_python() -> Option<GateTicket> {
+pub(crate) fn enter_python() -> Option<GateTicket> {
     let mut state = PYTHON_GATE.state.lock().unwrap_or_else(|e| e.into_inner());
     if state.closed {
         return None;
     }
     state.in_flight += 1;
-    Some(GateTicket)
+    Some(GateTicket(()))
+}
+
+/// Whether [`quiesce_python_pulls`] has closed the gate. `false` holds only
+/// at the time of the call: the gate may close right after, and then waits
+/// for the tickets already handed out before the interpreter finalizes.
+fn python_gate_closed() -> bool {
+    PYTHON_GATE
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .closed
 }
 
 /// The error for any Python entry refused once the gate is closed; `what`
@@ -167,7 +179,7 @@ fn closed_error(what: std::fmt::Arguments) -> datafusion_common::DataFusionError
     ))
 }
 
-fn runtime_closed() -> datafusion_common::DataFusionError {
+pub(crate) fn runtime_closed() -> datafusion_common::DataFusionError {
     closed_error(format_args!(
         "Python-backed streams stop before their next pull"
     ))
@@ -227,7 +239,8 @@ fn note_python_on_worker(site: &'static str) {
     }
     // Some inside any task on the runtime, including under block_in_place and
     // in spawn_blocking closures (tokio sets the id for blocking tasks too), so
-    // the pool pulls, our only blocking-pool callers, mark themselves.
+    // the pool pulls mark themselves. TeeTableProvider's reader tasks run on the
+    // blocking pool unmarked, but reach Python only through enter_python, not here.
     if tokio::task::try_id().is_none() || ON_BLOCKING_POOL.get() {
         return;
     }
@@ -347,7 +360,7 @@ fn affine_thread_budget() -> &'static Arc<Semaphore> {
 /// the blocking pool.
 ///
 /// Dropping a pull destroys the Python objects it captured (an
-/// `ArrowArrayStreamReader`'s FFI release callback, a `Py<PyIterator>`, ...),
+/// `RecordBatchStreamReader`'s FFI release callback, a `Py<PyIterator>`, ...),
 /// which acquires the GIL. That must never happen on an async worker: a worker
 /// blocked on the GIL cannot be handed back to the scheduler, and with a Python
 /// thread holding the GIL while waiting on a Rust lock (the GIL/mutex inversion)
@@ -755,6 +768,19 @@ fn drain_batches(
             return true;
         };
         let pulled = pull();
+        // A batch's buffers may belong to Python (numpy, pandas), and freeing
+        // them takes the GIL. If the gate closed during the pull, the
+        // interpreter is finalizing and nothing may free this batch later on a
+        // runtime thread: leak the result and end the stream. A clean end of
+        // stream holds nothing and still ends it cleanly.
+        if pulled.is_some() && python_gate_closed() {
+            // Errors are leaked too, only to keep one path: dropping one
+            // would be safe, pyo3 defers a PyErr's decref without the GIL.
+            std::mem::forget(pulled);
+            drop(entered);
+            permit.send(Err(runtime_closed()));
+            return true;
+        }
         drop(entered);
         match pulled {
             Some(Ok(batch)) => {
@@ -821,6 +847,13 @@ pub fn try_get_tokio_handle() -> Option<Handle> {
         .unwrap()
         .as_ref()
         .map(|rt| rt.handle().clone())
+}
+
+/// The runtime handle, or a `RuntimeError` after [`shutdown_runtime`].
+pub(crate) fn runtime_handle() -> PyResult<Handle> {
+    try_get_tokio_handle().ok_or_else(|| {
+        pyo3::exceptions::PyRuntimeError::new_err("tokio runtime has been shut down")
+    })
 }
 
 /// Shuts down the process-wide tokio runtime. Safe to call from Python before

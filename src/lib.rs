@@ -24,6 +24,7 @@ mod pyarrow_filter_expression;
 pub mod pyarrow_util;
 mod record_batch;
 pub mod sql;
+mod tee_table_provider;
 #[allow(clippy::borrow_deref_ref)]
 mod udaf;
 #[allow(clippy::borrow_deref_ref)]
@@ -76,6 +77,10 @@ impl TokioRuntime {
 /// Low-level xorq internal package.
 #[pymodule]
 fn _internal(py: Python, m: Bound<'_, PyModule>) -> PyResult<()> {
+    // object_store's reqwest client is built without a bundled rustls provider
+    // (see Cargo.toml); give it ring. Err means a provider is already installed.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     m.add_class::<TokioRuntime>()?;
     m.add("runtime", pyo3::Py::new(py, TokioRuntime {})?)?;
 
@@ -94,6 +99,7 @@ fn _internal(py: Python, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<optimizer::PyOptimizerRule>()?;
     m.add_class::<provider::PyTableProvider>()?;
     m.add_class::<catalog::PyTable>()?;
+    m.add_class::<tee_table_provider::PyTeeTableProvider>()?;
 
     // Register `common` as a submodule. Matching `datafusion-common` https://docs.rs/datafusion-common/latest/datafusion_common/
     let common = PyModule::new(py, "common")?;

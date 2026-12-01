@@ -12,10 +12,12 @@ use crate::object_storage::{
 use crate::optimizer::PyOptimizerRule;
 use crate::provider::PyTableProvider;
 use crate::py_record_batch_provider::PyRecordBatchProvider;
+use crate::tee_table_provider::PyTeeTableProvider;
 use crate::udaf::PyAggregateUDF;
 use crate::udf::PyScalarUDF;
 use crate::udwf::PyWindowUDF;
-use crate::utils::{try_get_tokio_handle, wait_for_future};
+use crate::utils::{runtime_handle, wait_for_future};
+use batchcorder_datafusion::TeeFanoutRule;
 use datafusion::arrow::datatypes::{DataType, Schema};
 use datafusion::arrow::pyarrow::PyArrowType;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -36,7 +38,7 @@ use datafusion_ffi::proto::logical_extension_codec::FFI_LogicalExtensionCodec;
 use datafusion_ffi::table_provider::FFI_TableProvider;
 use datafusion_proto::logical_plan::DefaultLogicalExtensionCodec;
 use object_store::{Error, GetOptions, ObjectMeta, ObjectStoreScheme};
-use pyo3::exceptions::{PyImportError, PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyImportError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict};
 use std::collections::{HashMap, HashSet};
@@ -167,6 +169,7 @@ impl PySessionState {
             .with_config(config)
             .with_runtime_env(runtime)
             .with_default_features()
+            .with_physical_optimizer_rule(Arc::new(TeeFanoutRule))
             .build();
 
         Self { session_state }
@@ -211,6 +214,7 @@ impl PySessionContext {
                 .with_config(c.config)
                 .with_runtime_env(runtime)
                 .with_default_features()
+                .with_physical_optimizer_rule(Arc::new(TeeFanoutRule))
                 .build(),
             (None, _) => {
                 let session_config = SessionConfig::default().with_information_schema(true);
@@ -218,6 +222,7 @@ impl PySessionContext {
                     .with_config(session_config)
                     .with_runtime_env(runtime)
                     .with_default_features()
+                    .with_physical_optimizer_rule(Arc::new(TeeFanoutRule))
                     .build()
             }
         };
@@ -450,7 +455,9 @@ impl PySessionContext {
         provider: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let this = slf.borrow();
-        let table: Arc<dyn TableProvider> = if provider.hasattr("__datafusion_table_provider__")? {
+        let table: Arc<dyn TableProvider> = if let Ok(tee) = provider.cast::<PyTeeTableProvider>() {
+            tee.get().table_provider()
+        } else if provider.hasattr("__datafusion_table_provider__")? {
             this.import_ffi_table_provider(slf.as_any(), provider)?
         } else {
             Arc::new(PyTableProvider::new(provider)?)
@@ -843,11 +850,6 @@ fn metadata_to_pydict(py: Python, metadata: ObjectMeta) -> PyResult<Py<PyDict>> 
     }
 
     Ok(dict.into())
-}
-
-fn runtime_handle() -> PyResult<tokio::runtime::Handle> {
-    try_get_tokio_handle()
-        .ok_or_else(|| PyRuntimeError::new_err("tokio runtime has been shut down"))
 }
 
 /// Whether a `TypeError` message reports a call with the wrong number of

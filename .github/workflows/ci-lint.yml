@@ -59,6 +59,16 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 
+      # TLS and request signing use ring only (see Cargo.toml). aws-lc-rs is a
+      # large C build that comes back silently if any dependency enables its
+      # features in object_store, reqwest or rustls.
+      - name: No aws-lc in the build
+        run: |
+          if grep -q 'name = "aws-lc' Cargo.lock; then
+            echo "::error::Cargo.lock pulls in aws-lc; run 'cargo tree -i aws-lc-rs' to find who enables it"
+            exit 1
+          fi
+
       - name: Run fmt
         uses: actions-rs/cargo@v1
         with:

@@ -25,6 +25,7 @@ from xorq_datafusion._internal import (
     SessionState,
     Table,
     TableProvider,
+    TeeTableProvider,
     WindowUDF,
 )
 from xorq_datafusion._internal import (
@@ -81,6 +82,7 @@ __all__ = [
     "SessionState",
     "Table",
     "TableProvider",
+    "TeeTableProvider",
     "WindowEvaluator",
     "WindowUDF",
     "close",
