@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-02
+### Details
+**Breaking:** xorq-datafusion now runs DataFusion 56. FFI table providers must be built against DataFusion 56 to register; `batchcorder_datafusion.TeeTableProvider` 55.x no longer registers, use `xorq_datafusion.TeeTableProvider` instead.
+
+#### Changed
+- Ignore roborev snapshots by @mesejo in [#62](https://github.com/xorq-labs/xorq-datafusion/pull/62)
+- Load untracked secrets and user layers from .envrc by @mesejo in [#71](https://github.com/xorq-labs/xorq-datafusion/pull/71)
+- DataFusion 56 and native TeeTableProvider by @mesejo in [#72](https://github.com/xorq-labs/xorq-datafusion/pull/72)
+
+#### Fixed
+- Keep pull threads out of Python at interpreter exit by @mesejo in [#60](https://github.com/xorq-labs/xorq-datafusion/pull/60)
+- Return errors instead of panicking on bad Python callback values by @mesejo in [#64](https://github.com/xorq-labs/xorq-datafusion/pull/64)
+- Python UDF/UDAF/UDWF over a shared StreamCache under contention by @mesejo in [#65](https://github.com/xorq-labs/xorq-datafusion/pull/65)
+- Sum every partial state in the Summarize accumulators by @mesejo in [#66](https://github.com/xorq-labs/xorq-datafusion/pull/66)
+- Fail the query when a UDWF flag method raises by @mesejo in [#67](https://github.com/xorq-labs/xorq-datafusion/pull/67)
+- Give each window partition its own UDWF evaluator by @mesejo in [#68](https://github.com/xorq-labs/xorq-datafusion/pull/68)
+- Gate Python callbacks at exit like the read-ahead pulls by @mesejo in [#69](https://github.com/xorq-labs/xorq-datafusion/pull/69)
+- Keep UDWF evaluators alive instead of recording ids by @mesejo in [#74](https://github.com/xorq-labs/xorq-datafusion/pull/74)
+
 ## [0.3.0] - 2026-11-06
 ### Details
 #### Added
