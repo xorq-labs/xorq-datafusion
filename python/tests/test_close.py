@@ -114,38 +114,58 @@ def test_operations_after_close_raise():
 # the process ("PyGILState_Release: thread state ... must be current when
 # releasing"). It did so on every run; the atexit close() must now wait it out.
 _PARKED_PULL_AT_EXIT = """
+    import threading
     import time
     import pyarrow as pa
     import xorq_datafusion as xdf
 
+    # Set once the read-ahead pull past the LIMIT is inside the generator.
+    parked = threading.Event()
+
     def gen():
         for i in range(100):
+            if i > 1:
+                parked.set()
             if i > 0:
                 time.sleep({delay})
             yield pa.record_batch({{"a": [i]}})
 
     ctx = xdf.SessionContext()
-    ctx.register_record_batch_reader(
-        "s", pa.RecordBatchReader.from_batches(pa.schema({{"a": pa.int64()}}), gen())
-    )
+    reader = pa.RecordBatchReader.from_batches(pa.schema({{"a": pa.int64()}}), gen())
+    {register}
     print(ctx.sql("select * from s limit 2").to_arrow_table().num_rows)
 """
 
+# The same pull, made by a TeeTableProvider's reader task instead of the
+# read-ahead pool: the tee's upstream goes through the same gate.
+_REGISTER = {
+    "reader": 'ctx.register_record_batch_reader("s", reader)',
+    "tee": 'ctx.register_table_provider("s", xdf.TeeTableProvider(reader))',
+}
+SOURCES = pytest.mark.parametrize("source", sorted(_REGISTER))
 
+
+def _parked(delay, source):
+    return _PARKED_PULL_AT_EXIT.format(delay=delay, register=_REGISTER[source])
+
+
+@SOURCES
 @pytest.mark.parametrize("attempt", range(3))
-def test_exit_with_read_ahead_pull_inside_python(attempt):
-    code, out, err = _run(_PARKED_PULL_AT_EXIT.format(delay=0.005))
+def test_exit_with_read_ahead_pull_inside_python(attempt, source):
+    code, out, err = _run(_parked(0.005, source))
     assert code == 0, err
     assert out.strip() == "2"
     assert "Fatal Python error" not in err
 
 
-def test_close_reports_pull_still_inside_python():
+@SOURCES
+def test_close_reports_pull_still_inside_python(source):
     """A pull that outlives pull_timeout_secs is reported, not waited on forever."""
     code, out, err = _run(
-        _PARKED_PULL_AT_EXIT.format(delay=3)
+        _parked(3, source)
         + """
     import os, sys
+    assert parked.wait(10)  # close() must find that pull in flight
     print(xdf.close(pull_timeout_secs=0.2))
     sys.stdout.flush()
     os._exit(0)  # the stuck pull would still crash a normal finalization
@@ -155,9 +175,10 @@ def test_close_reports_pull_still_inside_python():
     assert out.split() == ["2", "False"]
 
 
-def test_close_returns_true_when_pulls_finish():
+@SOURCES
+def test_close_returns_true_when_pulls_finish(source):
     code, out, err = _run(
-        _PARKED_PULL_AT_EXIT.format(delay=0.05)
+        _parked(0.05, source)
         + """
     print(xdf.close())
 """
@@ -175,7 +196,7 @@ def test_close_accepts_any_pull_timeout(pull_timeout_secs, waited):
     # The read-ahead pull sleeps 0.5s after the query returns: only a close() that
     # waits sees it finish. The atexit close() then waits out the rest.
     code, out, err = _run(
-        _PARKED_PULL_AT_EXIT.format(delay=0.5)
+        _parked(0.5, "reader")
         + f"""
     print(xdf.close(pull_timeout_secs={pull_timeout_secs}))
 """
@@ -256,3 +277,114 @@ def test_close_waits_for_a_running_udf():
     assert outcome != "[]"
     assert "finished" not in outcome
     assert "no longer calls into Python" in outcome or "cancelled" in outcome, outcome
+
+
+# Batches whose buffers belong to numpy take the GIL when they are freed, so
+# freeing one on a runtime thread while the interpreter finalizes aborts the
+# process ("terminate called without an active exception"). The generator lives
+# in its own module: one defined in __main__ keeps the stream reachable through
+# module globals, which hides the crash.
+_NUMPY_SOURCE = """
+import threading
+import time
+import numpy as np
+import pyarrow as pa
+
+# LIMIT 2 needs only batch 0; pulling batch 1 is read-ahead. `started` is set
+# when pull 1 enters the generator, `returned` when pull 2 does.
+started = threading.Event()
+returned = threading.Event()
+
+
+def gen(columns, delay):
+    names = [f"c{j}" for j in range(columns)]
+    for i in range(100):
+        if i == 1:
+            started.set()
+        if i == 2:
+            returned.set()
+        if i > 0 and delay:
+            time.sleep(delay)
+        # No local keeps the arrays: the suspended frame must not hold them.
+        yield pa.RecordBatch.from_arrays(
+            [pa.array(np.arange(i, i + 10)) for _ in range(columns)], names=names
+        )
+
+
+def reader(columns, delay):
+    schema = pa.schema([(f"c{j}", pa.int64()) for j in range(columns)])
+    return pa.RecordBatchReader.from_batches(schema, gen(columns, delay))
+"""
+
+_NUMPY_STREAM_ALIVE_AT_EXIT = """
+    import sys
+    sys.path.insert(0, {path!r})
+    import pyarrow as pa
+    import xorq_datafusion as xdf
+    import numpy_source
+
+    ctx = xdf.SessionContext()
+    reader = numpy_source.reader(1, 0)
+    {register}
+    stream = ctx.sql("select * from s").execute_stream()
+    next(iter(stream))
+    print("ok")
+"""
+
+_NUMPY_PULL_AT_EXIT = """
+    import sys
+    sys.path.insert(0, {path!r})
+    import pyarrow as pa
+    import xorq_datafusion as xdf
+    import numpy_source
+
+    ctx = xdf.SessionContext()
+    reader = numpy_source.reader(2000, 0.02)
+    {register}
+    print(ctx.sql("select * from s limit 2").to_arrow_table().num_rows)
+    # Exit right after. True: pull 1 started and pull 2 had not, so pull 1 is
+    # still inside Python unless it returned in the gap before pull 2.
+    print(numpy_source.started.wait({wait}) and not numpy_source.returned.is_set())
+"""
+
+
+@pytest.fixture
+def numpy_source(tmp_path):
+    (tmp_path / "numpy_source.py").write_text(_NUMPY_SOURCE)
+    return str(tmp_path)
+
+
+# Timing-dependent: about 70% of tee runs aborted before the fix, so run it 5
+# times. The reader source is a control: the main thread frees its buffered
+# batches with the GIL, so it passed before the fix too.
+@SOURCES
+@pytest.mark.parametrize("attempt", range(5))
+def test_exit_with_numpy_backed_stream_alive(numpy_source, source, attempt):
+    code, out, err = _run(
+        _NUMPY_STREAM_ALIVE_AT_EXIT.format(
+            path=numpy_source, register=_REGISTER[source]
+        )
+    )
+    assert code == 0, err
+    assert out.strip() == "ok"
+
+
+@SOURCES
+@pytest.mark.parametrize("attempt", range(3))
+def test_exit_with_numpy_backed_pull_inside_python(numpy_source, source, attempt):
+    code, out, err = _run(
+        _NUMPY_PULL_AT_EXIT.format(
+            path=numpy_source,
+            register=_REGISTER[source],
+            wait=10 if source == "tee" else 0,
+        ),
+        timeout=60,
+    )
+    assert code == 0, err
+    rows, in_flight = out.split()
+    assert rows == "2"
+    # The tee always reads batch 1 ahead; the reader path's read-ahead may end
+    # at LIMIT 2 before pulling it (always, on one CPU), so only the tee run
+    # can prove a pull was inside Python when the script exited.
+    if source == "tee":
+        assert in_flight == "True"

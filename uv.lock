@@ -27,19 +27,19 @@ wheels = [
 
 [[package]]
 name = "batchcorder"
-version = "0.1.3"
+version = "0.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyarrow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/11/4d/ef6ee4f348b31736c34dc81c327052a61e77f31fe1bf862ccb28364d4410/batchcorder-0.1.3.tar.gz", hash = "sha256:bd74b90c83d146bf1bbf4582c1e7e04b312fe17df8bf1b034c0ba90532bf2b14", size = 245435, upload-time = "2026-06-08T11:34:40.353Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/63/b3/4f3633350a0c9b3f1c5ee5ca8c8ea428fe12660e06405695f7b5948a23cd/batchcorder-0.1.4.tar.gz", hash = "sha256:8b2e06d1128735f05b7d6ec733c92e370d3a314092467fcdf0f167d1ca10162d", size = 66110, upload-time = "2026-11-13T11:41:53.883Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/8b/f13bb954e848b868e8a3bfa9116bfa7cbf541e665c3575852815757e5fe6/batchcorder-0.1.3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:8971845bb2b92e318d19d39b373e13b40c1fa98b0eeed37b8aee63a59ce7c975", size = 1184642, upload-time = "2026-06-08T11:34:29.788Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/a5/ecafe8a525d507d2b49ee612da2cf119832674cb535318f2092d033935cc/batchcorder-0.1.3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:024f07f8daa8f5fe00eb577abd8e80baecb5a74374579df68194ac3eff77ea29", size = 1135124, upload-time = "2026-06-08T11:34:31.53Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/e1/5049542d85de2ec3753655e11224a9fa0422eb135228670886d5eb9ab339/batchcorder-0.1.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:703d2ac6e1409e4c199ad71042600b4e27a658847883fe173dbfd65e7a5fff49", size = 1405786, upload-time = "2026-06-08T11:34:33.393Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/4f/e92d207da271016428f2dbb4bae1d23e5d6ffb2f4120131ef69d8bbdda7c/batchcorder-0.1.3-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:24a3825c707149851bc2271a93a3873842bb282f1fc031c41a022c38ed8c857a", size = 1342325, upload-time = "2026-06-08T11:34:35.616Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/fd/66e46d2a6e82e074abd03b49d53ff6b55acd2c2b634733beea86aa2a8d4d/batchcorder-0.1.3-cp310-abi3-win32.whl", hash = "sha256:47c5a1846f9e28cc6d1d6ec802525d64244e9df7f6a2f396b9ece8ee66b690f3", size = 891880, upload-time = "2026-06-08T11:34:37.34Z" },
-    { url = "https://files.pythonhosted.org/packages/68/ae/36b740b070a756d31ada6d46636918fab3aa0f89b809ccdde32a773ae2c9/batchcorder-0.1.3-cp310-abi3-win_amd64.whl", hash = "sha256:90c8a5155020213bcda2e5a9d533a429aee04cde4ec5cd032da932b8341d83f2", size = 1009069, upload-time = "2026-06-08T11:34:38.921Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/bc/3c6adef37b10c6678c2b5a84d2f288d449b95ac65545d9a4fcd64a5a3e9d/batchcorder-0.1.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:f78a28c6b50486b9f52872629d81fa41df24635135cc048ed56a1b6019a35e2a", size = 1302665, upload-time = "2026-11-13T11:41:44.829Z" },
+    { url = "https://files.pythonhosted.org/packages/86/67/b4052d843420229dbf846dfcc3d46b20065ceb5192c201918f632bf03f28/batchcorder-0.1.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:b0366f2e71d358f3ab0ffdb7b8dd67788b39a51b750411393433c4f39c6d1897", size = 1244258, upload-time = "2026-11-13T11:41:46.416Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/ce/529c6f3396af8d667fbb57358553722b020f2e24b8d343a467ed74f1b0d2/batchcorder-0.1.4-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:858363068705bb42da54cc52a05795e65262d9aa30a0602583830fe05d19acf6", size = 1534184, upload-time = "2026-11-13T11:41:47.944Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/cb/0ea80e91cd6c066890706d9b9e698008c22fa74cfa6e8800fd6a80a49162/batchcorder-0.1.4-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:f75a388d4052414796bce06eef0f871ae4f1bc92071f8def5d132edd1b2be26d", size = 1478875, upload-time = "2026-11-13T11:41:49.718Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/84/822d17f509d8c58ebce963c113b5e338a711624db685f0d8f81ed26aedc1/batchcorder-0.1.4-cp310-abi3-win32.whl", hash = "sha256:cd6ede2aab73404c40c35dc4d86ec0bba7b927d2c006ad4c6f97a4f739bc399c", size = 1032132, upload-time = "2026-11-13T11:41:51.364Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/2d/5f8db128bcf1f7a583339cb085608ad3df34c31d75c2be79a7a0c42df274/batchcorder-0.1.4-cp310-abi3-win_amd64.whl", hash = "sha256:47cc96a5e45ba8dc9a55ccda0edcdcb57441b7df8e263b2a1c26f955adad4007", size = 1166297, upload-time = "2026-11-13T11:41:52.644Z" },
 ]
 
 [[package]]
@@ -1133,7 +1133,7 @@ dev = [
     { name = "ruff", specifier = ">=0.11.2" },
 ]
 test = [
-    { name = "batchcorder", specifier = "==0.1.3" },
+    { name = "batchcorder", specifier = "==0.1.4" },
     { name = "hypothesis", specifier = ">=6.0.0" },
     { name = "ibis-framework", extras = ["duckdb"], specifier = ">=10.4.0" },
     { name = "numpy", specifier = ">=2.2.4" },
