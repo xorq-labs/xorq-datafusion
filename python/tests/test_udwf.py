@@ -223,7 +223,9 @@ class SharedModel(CallCounter):
         return new
 
     def evaluate_all(self, values, num_rows):
-        self.model.append(id(self))
+        # The evaluator itself, not id(self): a partition's evaluator may be
+        # freed before the next is made, and CPython then reuses its address.
+        self.model.append(self)
         return super().evaluate_all(values, num_rows)
 
 
@@ -232,8 +234,8 @@ def test_deepcopy_hook_is_honoured(ctx_groups):
     assert _calls_per_row(ctx_groups, evaluator) == [1] * 6
     # One shared model, written to by three distinct per-partition evaluators.
     assert len(evaluator.model) == 3
-    assert len(set(evaluator.model)) == 3
-    assert id(evaluator) not in evaluator.model
+    assert len({id(e) for e in evaluator.model}) == 3
+    assert all(e is not evaluator for e in evaluator.model)
 
 
 class _Interrupt(BaseException):
