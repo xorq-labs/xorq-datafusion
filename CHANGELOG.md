@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-12-02
 ### Details
+**Breaking:** xorq-datafusion now runs DataFusion 56. FFI table providers must be built against DataFusion 56 to register; `batchcorder_datafusion.TeeTableProvider` 55.x no longer registers, use `xorq_datafusion.TeeTableProvider` instead.
+
 #### Changed
 - Ignore roborev snapshots by @mesejo in [#62](https://github.com/xorq-labs/xorq-datafusion/pull/62)
 - Load untracked secrets and user layers from .envrc by @mesejo in [#71](https://github.com/xorq-labs/xorq-datafusion/pull/71)
