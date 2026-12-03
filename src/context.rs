@@ -5,6 +5,7 @@ use crate::errors::from_datafusion_error;
 use crate::expr::sort_expr::PySortExpr;
 use crate::ffi_table_provider::{codec_for, HostedFfiTableProvider};
 use crate::functions::hash_int::HashIntFunc;
+use crate::functions::json::json_functions;
 use crate::functions::map_concat::MapConcatFunc;
 use crate::functions::mode::ModeFunc;
 use crate::ibis_table::IbisTable;
@@ -234,6 +235,9 @@ impl PySessionContext {
         ctx.register_udf(ScalarUDF::from(HashIntFunc::new()));
         ctx.register_udaf(AggregateUDF::from(ModeFunc::new()));
         ctx.register_udf(ScalarUDF::from(MapConcatFunc::new()));
+        json_functions()
+            .into_iter()
+            .for_each(|udf| ctx.register_udf(udf));
 
         Ok(PySessionContext { ctx: Arc::new(ctx) })
     }

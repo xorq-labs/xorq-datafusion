@@ -21,6 +21,7 @@ prost = "0.14.3"
 datafusion-optimizer = "56.0"
 datafusion-sql = "56.0"
 futures = "0.3"
+serde_json = "1"
 async-trait = "=0.1.89"
 arrow = { version = "60.1", features = ["pyarrow"] }
 # Default features pull in aws-lc-rs (a large C build); the rest of the tree
