@@ -2,13 +2,15 @@
 //!
 //! Each path element is an object key (string) or an array index (integer).
 //! A missing path, invalid JSON or a value of the wrong JSON type gives NULL.
+//! `json_get` returns a string unquoted, JSON null as NULL and any other value
+//! as JSON text; `json_get_json` always returns JSON text.
 //! Names follow the `datafusion-functions-json` crate.
 
 use arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, ListBuilder, MapBuilder,
     MapFieldNames, StringArray, StringBuilder,
 };
-use arrow::compute::cast;
+use arrow::compute::{can_cast_types, cast};
 use arrow::datatypes::{DataType, Int64Type};
 use datafusion::logical_expr::{ColumnarValue, ScalarUDF, Signature, Volatility};
 use datafusion_common::{plan_err, Result, ScalarValue};
@@ -18,6 +20,7 @@ use std::sync::Arc;
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
 enum Kind {
+    Text,
     Json,
     Str,
     Int,
@@ -36,7 +39,7 @@ struct JsonGetFunc {
 
 pub fn json_functions() -> Vec<ScalarUDF> {
     [
-        ("json_get", Kind::Json),
+        ("json_get", Kind::Text),
         ("json_get_json", Kind::Json),
         ("json_get_str", Kind::Str),
         ("json_get_int", Kind::Int),
@@ -65,14 +68,14 @@ fn map_builder() -> MapBuilder<StringBuilder, StringBuilder> {
     MapBuilder::new(Some(names), StringBuilder::new(), StringBuilder::new())
 }
 
-fn walk<'a>(value: &'a Value, path: &[ArrayRef], row: usize) -> Option<&'a Value> {
+fn walk<'a>(value: &'a mut Value, path: &[ArrayRef], row: usize) -> Option<&'a mut Value> {
     path.iter().try_fold(value, |value, step| {
         step.is_valid(row).then_some(())?;
         match step.data_type() {
             DataType::Int64 => usize::try_from(step.as_primitive::<Int64Type>().value(row))
                 .ok()
-                .and_then(|index| value.get(index)),
-            _ => value.get(step.as_string::<i32>().value(row)),
+                .and_then(|index| value.get_mut(index)),
+            _ => value.get_mut(step.as_string::<i32>().value(row)),
         }
     })
 }
@@ -80,7 +83,7 @@ fn walk<'a>(value: &'a Value, path: &[ArrayRef], row: usize) -> Option<&'a Value
 impl Kind {
     fn data_type(self) -> DataType {
         match self {
-            Kind::Json | Kind::Str => DataType::Utf8,
+            Kind::Text | Kind::Json | Kind::Str => DataType::Utf8,
             Kind::Int => DataType::Int64,
             Kind::Float => DataType::Float64,
             Kind::Bool => DataType::Boolean,
@@ -95,6 +98,15 @@ impl Kind {
     fn build(self, values: Vec<Option<Value>>) -> Result<ArrayRef> {
         let values = values.into_iter();
         Ok(match self {
+            Kind::Text => Arc::new(
+                values
+                    .map(|v| match v? {
+                        Value::Null => None,
+                        Value::String(s) => Some(s),
+                        v => Some(v.to_string()),
+                    })
+                    .collect::<StringArray>(),
+            ),
             Kind::Json => Arc::new(
                 values
                     .map(|v| v.map(|v| v.to_string()))
@@ -150,12 +162,26 @@ impl ScalarUDFImpl for JsonGetFunc {
     }
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
-        match arg_types.first() {
-            Some(_) => Ok(self.kind.data_type()),
-            None => plan_err!(
+        match arg_types {
+            [] => plan_err!(
                 "{} takes a JSON string and zero or more path elements",
                 self.name
             ),
+            [json, path @ ..] => {
+                if !can_cast_types(json, &DataType::Utf8) {
+                    return plan_err!("{} cannot read JSON from {json}", self.name);
+                }
+                match path
+                    .iter()
+                    .find(|step| !step.is_integer() && !can_cast_types(step, &DataType::Utf8))
+                {
+                    Some(step) => plan_err!(
+                        "{} path elements must be strings or integers, got {step}",
+                        self.name
+                    ),
+                    None => Ok(self.kind.data_type()),
+                }
+            }
         }
     }
 
@@ -179,7 +205,7 @@ impl ScalarUDFImpl for JsonGetFunc {
                 json.is_valid(row)
                     .then(|| serde_json::from_str::<Value>(json.value(row)).ok())
                     .flatten()
-                    .and_then(|parsed| walk(&parsed, &path, row).cloned())
+                    .and_then(|mut parsed| walk(&mut parsed, &path, row).map(Value::take))
             })
             .collect();
         let result = self.kind.build(values)?;

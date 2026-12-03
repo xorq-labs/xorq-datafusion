@@ -39,6 +39,24 @@ def test_json_get_issue_snippet(ctx):
         pytest.param(
             "select json_get('not json', 'a')", pa.string(), None, id="get-invalid"
         ),
+        pytest.param(
+            """select json_get('{"a": "x"}', 'a')""",
+            pa.string(),
+            "x",
+            id="get-string-unquoted",
+        ),
+        pytest.param(
+            """select json_get('{"a": null}', 'a')""",
+            pa.string(),
+            None,
+            id="get-json-null",
+        ),
+        pytest.param(
+            """select json_get_json('{"a": null}', 'a')""",
+            pa.string(),
+            "null",
+            id="get_json-json-null",
+        ),
         pytest.param("""select json_get_str('"hi"')""", pa.string(), "hi", id="str"),
         pytest.param("select json_get_str('1')", pa.string(), None, id="str-mismatch"),
         pytest.param("select json_get_int('42')", pa.int64(), 42, id="int"),
@@ -66,9 +84,9 @@ def test_json_get_issue_snippet(ctx):
             id="array-mismatch",
         ),
         pytest.param(
-            """select json_get_map('{"a": 1, "b": [true]}')""",
+            """select json_get_map('{"b": [true], "a": 1}')""",
             pa.map_(pa.string(), pa.string()),
-            [("a", "1"), ("b", "[true]")],
+            [("b", "[true]"), ("a", "1")],
             id="map",
         ),
         pytest.param(
@@ -101,3 +119,8 @@ def test_json_get_over_columns(ctx):
     )
     result = ctx.sql("select json_get_int(j, key) as v from t").to_arrow_table()
     assert result.column("v").to_pylist() == [1, None, None]
+
+
+def test_json_get_rejects_unusable_path_element_at_plan_time(ctx):
+    with pytest.raises(Exception, match="path elements must be strings or integers"):
+        ctx.sql("""select json_get('{"a":1}', named_struct('x', 1))""")
