@@ -73,3 +73,60 @@ def test_mismatched_map_types_raise(ctx):
         Exception, match="map_concat expects maps of one key and value type"
     ):
         ctx.sql("select map_concat(map(['a'],[1]), map(['b'],['x']))").collect()
+
+
+def test_null_literal_gives_null(ctx):
+    assert first(ctx, "select map_concat(map(['a'],[1]), null)") is None
+
+
+def test_numeric_value_types_widen(ctx):
+    assert first(
+        ctx, "select map_concat(map(['a'],[1]), map(['b'],[arrow_cast(2, 'Int32')]))"
+    ) == [("a", 1), ("b", 2)]
+
+
+def test_sorted_inputs_give_unsorted_result(ctx):
+    sorted_map = pa.map_(pa.string(), pa.int64(), keys_sorted=True)
+    ctx.register_record_batches(
+        "s",
+        [
+            [
+                pa.record_batch(
+                    {
+                        "x": pa.array([[("b", 1)]], sorted_map),
+                        "y": pa.array([[("a", 2)]], sorted_map),
+                    }
+                )
+            ]
+        ],
+    )
+    result = query(ctx, "select map_concat(x, y) from s").column(0)
+    assert not result.type.keys_sorted
+    assert result.to_pylist() == [[("b", 1), ("a", 2)]]
+
+
+def test_null_values_merge_into_non_nullable_first_map(ctx):
+    ctx.register_record_batches(
+        "n",
+        [
+            [
+                pa.record_batch(
+                    {
+                        "x": pa.array(
+                            [[("a", 1)]],
+                            pa.map_(
+                                pa.string(),
+                                pa.field("value", pa.int64(), nullable=False),
+                            ),
+                        ),
+                        "y": pa.array(
+                            [[("b", None)]], pa.map_(pa.string(), pa.int64())
+                        ),
+                    }
+                )
+            ]
+        ],
+    )
+    assert query(ctx, "select map_concat(x, y) from n").column(0).to_pylist() == [
+        [("a", 1), ("b", None)]
+    ]
