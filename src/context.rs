@@ -5,6 +5,7 @@ use crate::errors::from_datafusion_error;
 use crate::expr::sort_expr::PySortExpr;
 use crate::ffi_table_provider::{codec_for, HostedFfiTableProvider};
 use crate::functions::hash_int::HashIntFunc;
+use crate::functions::map_concat::MapConcatFunc;
 use crate::functions::mode::ModeFunc;
 use crate::ibis_table::IbisTable;
 use crate::object_storage::{
@@ -232,6 +233,7 @@ impl PySessionContext {
         // register the UDF with the context, so it can be invoked by name and from SQL
         ctx.register_udf(ScalarUDF::from(HashIntFunc::new()));
         ctx.register_udaf(AggregateUDF::from(ModeFunc::new()));
+        ctx.register_udf(ScalarUDF::from(MapConcatFunc::new()));
 
         Ok(PySessionContext { ctx: Arc::new(ctx) })
     }
