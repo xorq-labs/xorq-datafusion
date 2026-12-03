@@ -25,9 +25,9 @@ def scalar(ctx, sql):
 @pytest.mark.parametrize(
     ("column", "partitions", "expected"),
     [
-        # 3 wins only if the merge adds partial counts: 3 x3 in one
-        # partition, 7 x1 in each of two others
-        (pa.int64(), [[3, 3, 3, 7], [7, None], [1]], 3),
+        # 7 wins only if the merge adds partial counts: 3 x2 in one
+        # partition, 7 x1 in each of three others
+        (pa.int64(), [[3, 3, None], [7], [7, 1], [7]], 7),
         # 2 and 5 tie at two occurrences each: the smallest wins
         (pa.int64(), [[5, 2], [5, 2, None]], 2),
         (pa.string(), [["b", "a"], ["b", None], ["c", "a", "b"]], "b"),
@@ -65,6 +65,29 @@ def test_mode_is_null_for_all_null_group():
     (batch,) = ctx.sql("select k, mode(v) from l group by k order by k").collect()
 
     assert batch.column(1).to_pylist() == [None, 4]
+
+
+def test_mode_ignores_nulls_behind_dictionary_keys():
+    ctx = SessionContext()
+    values = pa.DictionaryArray.from_arrays(
+        pa.array([0, 0, 0, 1], pa.int32()), pa.array([None, "a"])
+    )
+    ctx.register_record_batches(
+        "l", [[pa.RecordBatch.from_arrays([values], names=["column2"])]]
+    )
+
+    assert scalar(ctx, "select mode(column2) from l").to_pylist() == ["a"]
+
+
+def test_mode_over_sliding_window_retracts():
+    ctx = partitioned_ctx(pa.int64(), [1, 1, 2, 2, 2])
+
+    (batch,) = ctx.sql(
+        "select mode(column2) over (order by column2"
+        " rows between 1 preceding and current row) from l"
+    ).collect()
+
+    assert batch.column(0).to_pylist() == [1, 1, 1, 2, 2]
 
 
 def test_mode_of_empty_input_is_null():

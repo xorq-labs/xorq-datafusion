@@ -1,7 +1,7 @@
 use arrow::array::{Array, ArrayRef, AsArray};
 use arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
 use datafusion::logical_expr::{Accumulator, Signature, Volatility};
-use datafusion_common::{Result, ScalarValue};
+use datafusion_common::{DataFusionError, Result, ScalarValue};
 use datafusion_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion_expr::utils::format_state_name;
 use datafusion_expr::AggregateUDFImpl;
@@ -73,24 +73,38 @@ struct ModeAccumulator {
 }
 
 impl ModeAccumulator {
-    /// Adds `counts[i]` occurrences of each non-NULL `values[i]`.
+    /// Adds `counts[i]` occurrences of each non-NULL `values[i]`; a count left
+    /// at zero or below drops the value.
     fn add(&mut self, values: &ArrayRef, counts: impl Iterator<Item = i64>) -> Result<()> {
+        // logical nulls, so a valid dictionary key pointing at a NULL value
+        // (or a NULL run) counts as NULL too
+        let nulls = values.logical_nulls();
         (0..values.len())
             .zip(counts)
-            .filter(|(i, _)| values.is_valid(*i))
+            .filter(|(i, _)| nulls.as_ref().is_none_or(|nulls| nulls.is_valid(*i)))
             .try_for_each(|(i, n)| {
                 *self
                     .counts
                     .entry(ScalarValue::try_from_array(values, i)?)
                     .or_default() += n;
-                Ok(())
-            })
+                Ok::<_, DataFusionError>(())
+            })?;
+        self.counts.retain(|_, n| *n > 0);
+        Ok(())
     }
 }
 
 impl Accumulator for ModeAccumulator {
     fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
         self.add(&values[0], std::iter::repeat(1))
+    }
+
+    fn retract_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        self.add(&values[0], std::iter::repeat(-1))
+    }
+
+    fn supports_retract_batch(&self) -> bool {
+        true
     }
 
     fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
