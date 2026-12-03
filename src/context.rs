@@ -5,6 +5,7 @@ use crate::errors::from_datafusion_error;
 use crate::expr::sort_expr::PySortExpr;
 use crate::ffi_table_provider::{codec_for, HostedFfiTableProvider};
 use crate::functions::hash_int::HashIntFunc;
+use crate::functions::mode::ModeFunc;
 use crate::ibis_table::IbisTable;
 use crate::object_storage::{
     get_object_store, register_object_store_and_config_extensions, AwsOptions, GcpOptions,
@@ -33,7 +34,7 @@ use datafusion::prelude::{CsvReadOptions, DataFrame, ParquetReadOptions};
 use datafusion_common::config::ConfigFileType;
 use datafusion_common::{exec_err, ScalarValue, TableReference};
 use datafusion_expr::Expr;
-use datafusion_expr::ScalarUDF;
+use datafusion_expr::{AggregateUDF, ScalarUDF};
 use datafusion_ffi::proto::logical_extension_codec::FFI_LogicalExtensionCodec;
 use datafusion_ffi::table_provider::FFI_TableProvider;
 use datafusion_proto::logical_plan::DefaultLogicalExtensionCodec;
@@ -230,6 +231,7 @@ impl PySessionContext {
         let ctx = SessionContext::new_with_state(session_state.clone());
         // register the UDF with the context, so it can be invoked by name and from SQL
         ctx.register_udf(ScalarUDF::from(HashIntFunc::new()));
+        ctx.register_udaf(AggregateUDF::from(ModeFunc::new()));
 
         Ok(PySessionContext { ctx: Arc::new(ctx) })
     }
