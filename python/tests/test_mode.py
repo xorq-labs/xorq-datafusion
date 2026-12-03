@@ -25,9 +25,9 @@ def scalar(ctx, sql):
 @pytest.mark.parametrize(
     ("column", "partitions", "expected"),
     [
-        # 7 wins only if the merge adds partial counts: 3 x2 in one
-        # partition, 7 x1 in each of three others
-        (pa.int64(), [[3, 3, None], [7], [7, 1], [7]], 7),
+        # 5 (x6) beats 1 (x5) only if the merge adds partial counts: 1 is
+        # in more partitions and wins the first one, 5 has the larger total
+        (pa.int64(), [[5, 5, 1, 1, 1, None], [5, 5, 5, 5], [1], [1]], 5),
         # 2 and 5 tie at two occurrences each: the smallest wins
         (pa.int64(), [[5, 2], [5, 2, None]], 2),
         (pa.string(), [["b", "a"], ["b", None], ["c", "a", "b"]], "b"),
