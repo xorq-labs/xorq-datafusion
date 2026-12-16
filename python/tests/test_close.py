@@ -475,9 +475,14 @@ def test_ctrl_c_interrupts_an_unbounded_close():
         print("returned")
     except KeyboardInterrupt:
         print("interrupted", time.monotonic() - t0 < 2)
+    try:
+        ctx.sql("select 1").collect()
+        print("runtime_up")
+    except BaseException:  # PanicException, as in test_operations_after_close_raise
+        print("runtime_down")  # shut down before the interrupt propagated
     sys.stdout.flush()
     os._exit(0)
 """
     )
     assert code == 0, err
-    assert out.split() == ["interrupted", "True"]
+    assert out.split() == ["interrupted", "True", "runtime_down"]

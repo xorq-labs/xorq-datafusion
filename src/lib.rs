@@ -51,8 +51,8 @@ impl TokioRuntime {
     /// Returns `False` when some pull or callback was still inside Python at
     /// the deadline. Every later query that reads a Python-backed table or calls
     /// a Python callback fails: this is meant for interpreter exit. A signal
-    /// handler that raises (Ctrl-C) ends the wait with its exception, leaving the
-    /// runtime up.
+    /// handler that raises (Ctrl-C) ends the wait: the runtime is still shut
+    /// down, then the exception propagates.
     #[pyo3(signature = (timeout_secs=None, pull_timeout_secs=None))]
     fn shutdown(
         &self,
@@ -75,12 +75,14 @@ impl TokioRuntime {
             let left = deadline.map_or(SLICE, |d| d.saturating_duration_since(Instant::now()));
             let quiesced = py.detach(|| crate::utils::quiesce_python_pulls(left.min(SLICE)));
             if quiesced || deadline.is_some() && left <= SLICE {
-                break quiesced;
+                break Ok(quiesced);
             }
-            py.check_signals()?;
+            if let Err(interrupted) = py.check_signals() {
+                break Err(interrupted);
+            }
         };
         py.detach(|| crate::utils::shutdown_runtime(timeout_secs));
-        Ok(quiesced)
+        quiesced
     }
 
     fn _before_fork(&self) {
