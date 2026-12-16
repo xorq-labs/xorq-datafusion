@@ -78,11 +78,7 @@ def _close_at_exit():
 
 atexit.register(_close_at_exit)
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(
-        before=_runtime._before_fork,
-        after_in_parent=_runtime._after_fork_in_parent,
-        after_in_child=_runtime._after_fork_in_child,
-    )
+    os.register_at_fork(after_in_child=_runtime._after_fork_in_child)
 
 __all__ = [
     "AbstractTableProvider",

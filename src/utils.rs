@@ -124,15 +124,35 @@ struct PythonGate {
 struct GateState {
     closed: bool,
     in_flight: usize,
+    /// Tickets held by threads now inside [`quiesce_python_pulls`]: they come
+    /// back only after it returns, so no closing thread waits on them.
+    closing_held: usize,
 }
 
-static PYTHON_GATE: PythonGate = PythonGate {
-    state: std::sync::Mutex::new(GateState {
-        closed: false,
-        in_flight: 0,
-    }),
-    idle: std::sync::Condvar::new(),
-};
+impl PythonGate {
+    const fn new(closed: bool, in_flight: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(GateState {
+                closed,
+                in_flight,
+                closing_held: 0,
+            }),
+            idle: std::sync::Condvar::new(),
+        }
+    }
+}
+
+static FIRST_GATE: PythonGate = PythonGate::new(false, 0);
+
+/// The gate in use: [`FIRST_GATE`], or in a forked child the one
+/// [`gate_after_fork_in_child`] made.
+static PYTHON_GATE: std::sync::atomic::AtomicPtr<PythonGate> =
+    std::sync::atomic::AtomicPtr::new(&FIRST_GATE as *const PythonGate as *mut PythonGate);
+
+fn python_gate() -> &'static PythonGate {
+    // SAFETY: points at FIRST_GATE or at a leaked Box, and neither is ever freed.
+    unsafe { &*PYTHON_GATE.load(std::sync::atomic::Ordering::Acquire) }
+}
 
 /// Permission to be inside Python from a thread Python does not own; returned
 /// on drop. Only [`enter_python`] makes one: dropping a ticket that was never
@@ -145,18 +165,15 @@ thread_local! {
     /// callback (reader code, a generator's `finally`) must not wait on them:
     /// they come back only after `close()` returns.
     static TICKETS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The gate's lock, held across `fork` (see [`gate_before_fork`]).
-    static FORK_GUARD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, GateState>>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for GateTicket {
     fn drop(&mut self) {
         TICKETS_HELD.set(TICKETS_HELD.get() - 1);
-        let gate = &PYTHON_GATE;
+        let gate = python_gate();
         let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
         state.in_flight -= 1;
-        if state.in_flight == 0 {
+        if state.in_flight <= state.closing_held {
             gate.idle.notify_all();
         }
     }
@@ -164,7 +181,10 @@ impl Drop for GateTicket {
 
 /// A ticket, or `None` once [`quiesce_python_pulls`] has closed the gate.
 pub(crate) fn enter_python() -> Option<GateTicket> {
-    let mut state = PYTHON_GATE.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = python_gate()
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if state.closed {
         return None;
     }
@@ -173,30 +193,21 @@ pub(crate) fn enter_python() -> Option<GateTicket> {
     Some(GateTicket(std::marker::PhantomData))
 }
 
-/// `os.register_at_fork` hooks. The child keeps only the forking thread, so
-/// tickets held by every other thread would never come back and its `close()`
-/// would wait out its timeout. The lock is held across the fork so the child
-/// never inherits it locked by a thread that no longer exists.
-pub fn gate_before_fork() {
-    let guard = PYTHON_GATE.state.lock().unwrap_or_else(|e| e.into_inner());
-    FORK_GUARD.set(Some(guard));
-}
-
-pub fn gate_after_fork_in_parent() {
-    FORK_GUARD.take();
-}
-
+/// The `os.register_at_fork` child hook. The child keeps only the forking
+/// thread: tickets held by every other thread would never come back, and the
+/// gate's lock may be held by one of them. So the child gets a fresh gate
+/// counting only this thread's tickets, and the old one is abandoned.
 pub fn gate_after_fork_in_child() {
-    if let Some(mut state) = FORK_GUARD.take() {
-        state.in_flight = TICKETS_HELD.get();
-    }
+    let closed = python_gate().state.try_lock().is_ok_and(|s| s.closed);
+    let fresh = Box::leak(Box::new(PythonGate::new(closed, TICKETS_HELD.get())));
+    PYTHON_GATE.store(fresh, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether [`quiesce_python_pulls`] has closed the gate. `false` holds only
 /// at the time of the call: the gate may close right after, and then waits
 /// for the tickets already handed out before the interpreter finalizes.
 fn python_gate_closed() -> bool {
-    PYTHON_GATE
+    python_gate()
         .state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -356,17 +367,22 @@ impl Drop for GatedPull {
 /// finalization, as before.
 ///
 /// Must be called with the GIL released: the pulls being waited on need it to
-/// finish. Tickets held by the calling thread are not waited on.
+/// finish. Tickets held by threads inside this call, the caller's included,
+/// are not waited on.
 pub fn quiesce_python_pulls(timeout: std::time::Duration) -> bool {
-    let gate = &PYTHON_GATE;
+    let gate = python_gate();
     let own = TICKETS_HELD.get();
     let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
     state.closed = true;
-    let (state, _) = gate
+    state.closing_held += own;
+    gate.idle.notify_all();
+    let (mut state, _) = gate
         .idle
-        .wait_timeout_while(state, timeout, |s| s.in_flight > own)
+        .wait_timeout_while(state, timeout, |s| s.in_flight > s.closing_held)
         .unwrap_or_else(|e| e.into_inner());
-    state.in_flight <= own
+    let quiesced = state.in_flight <= state.closing_held;
+    state.closing_held -= own;
+    quiesced
 }
 
 /// Streams that may hold a dedicated pull thread at once, process-wide.

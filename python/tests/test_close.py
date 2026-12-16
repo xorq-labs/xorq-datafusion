@@ -169,6 +169,7 @@ _IN_FLIGHT_PULL = """
     import xorq_datafusion as xdf
 
     parked = threading.Event()
+    {setup}
 
     def gen():
         yield pa.record_batch({{"a": [0]}})
@@ -191,9 +192,9 @@ _IN_FLIGHT_PULL = """
 """
 
 
-def _in_flight(delay, source="reader", inside="pass"):
+def _in_flight(delay, source="reader", inside="pass", setup="pass"):
     return _IN_FLIGHT_PULL.format(
-        delay=delay, register=_REGISTER[source], inside=inside
+        delay=delay, register=_REGISTER[source], inside=inside, setup=setup
     )
 
 
@@ -486,3 +487,64 @@ def test_ctrl_c_interrupts_an_unbounded_close():
     )
     assert code == 0, err
     assert out.split() == ["interrupted", "True", "runtime_down"]
+
+
+def test_concurrent_closes_inside_pulls_do_not_wait_on_each_other():
+    """Two ticket holders closing at once wait for neither ticket."""
+    code, out, err = _run("""
+        import threading
+        import pyarrow as pa
+        import xorq_datafusion as xdf
+
+        both = threading.Barrier(2)
+
+        def gen():
+            yield pa.record_batch({"a": [0]})
+            both.wait()
+            print(xdf.close(pull_timeout_secs=float("inf")), flush=True)
+            yield pa.record_batch({"a": [1]})
+
+        def scan(name):
+            try:
+                ctx.sql(f"select * from {name}").collect()
+            except Exception:
+                pass  # refused once close() has run
+
+        ctx = xdf.SessionContext()
+        schema = pa.schema({"a": pa.int64()})
+        for name in ("s", "t"):
+            reader = pa.RecordBatchReader.from_batches(schema, gen())
+            ctx.register_record_batch_reader(name, reader)
+        scans = [threading.Thread(target=scan, args=(n,)) for n in ("s", "t")]
+        for t in scans:
+            t.start()
+        for t in scans:
+            t.join()
+    """)
+    assert code == 0, err
+    assert out.split() == ["True", "True"]
+
+
+def test_fork_hook_registered_earlier_can_use_the_gate():
+    """Other at-fork hooks run around ours; none may find the gate locked."""
+    code, out, err = _run("""
+        import os
+        os.register_at_fork(
+            after_in_child=lambda: print(xdf.close(pull_timeout_secs=0), flush=True)
+        )
+        import xorq_datafusion as xdf
+        import signal, time
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        for _ in range(50):
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                print("ok")
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)  # deadlocked in the at-fork hook
+            print("child_hung")
+    """)
+    assert code == 0, err
+    assert out.split() == ["True", "ok"]
