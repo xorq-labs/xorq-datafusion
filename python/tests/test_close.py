@@ -158,21 +158,59 @@ def test_exit_with_read_ahead_pull_inside_python(attempt, source):
     assert "Fatal Python error" not in err
 
 
+# A pull parked inside the reader's generator, made by a full scan on a daemon
+# thread. Unlike the LIMIT in _PARKED_PULL_AT_EXIT, nothing can end the query
+# before the pull starts, so the pull is in flight once `parked` is set, on any
+# number of CPUs. `{inside}` runs inside the generator, holding the pull's ticket.
+_IN_FLIGHT_PULL = """
+    import threading
+    import time
+    import pyarrow as pa
+    import xorq_datafusion as xdf
+
+    parked = threading.Event()
+
+    def gen():
+        yield pa.record_batch({{"a": [0]}})
+        {inside}
+        parked.set()
+        time.sleep({delay})
+        yield pa.record_batch({{"a": [1]}})
+
+    def scan():
+        try:
+            ctx.sql("select * from s").collect()
+        except Exception:
+            pass  # refused once close() has run
+
+    ctx = xdf.SessionContext()
+    reader = pa.RecordBatchReader.from_batches(pa.schema({{"a": pa.int64()}}), gen())
+    {register}
+    threading.Thread(target=scan, daemon=True).start()
+    assert parked.wait(10)
+"""
+
+
+def _in_flight(delay, source="reader", inside="pass"):
+    return _IN_FLIGHT_PULL.format(
+        delay=delay, register=_REGISTER[source], inside=inside
+    )
+
+
 @SOURCES
 def test_close_reports_pull_still_inside_python(source):
     """A pull that outlives pull_timeout_secs is reported, not waited on forever."""
     code, out, err = _run(
-        _parked(3, source)
+        _in_flight(3, source)
         + """
     import os, sys
-    assert parked.wait(10)  # close() must find that pull in flight
     print(xdf.close(pull_timeout_secs=0.2))
     sys.stdout.flush()
     os._exit(0)  # the stuck pull would still crash a normal finalization
 """
     )
     assert code == 0, err
-    assert out.split() == ["2", "False"]
+    assert out.split() == ["False"]
 
 
 @SOURCES
@@ -193,16 +231,15 @@ def test_close_returns_true_when_pulls_finish(source):
 )
 def test_close_accepts_any_pull_timeout(pull_timeout_secs, waited):
     """inf waits without limit; NaN, negatives and None do not wait; none panic."""
-    # The read-ahead pull sleeps 0.5s after the query returns: only a close() that
-    # waits sees it finish. The atexit close() then waits out the rest.
+    # The pull sleeps 0.5s: only a close() that waits sees it finish.
     code, out, err = _run(
-        _parked(0.5, "reader")
+        _in_flight(0.5)
         + f"""
     print(xdf.close(pull_timeout_secs={pull_timeout_secs}))
 """
     )
     assert code == 0, err
-    assert out.split() == ["2", str(waited)]
+    assert out.split() == [str(waited)]
 
 
 # A Python UDF still running on a tokio worker when the interpreter exits. The
@@ -388,3 +425,59 @@ def test_exit_with_numpy_backed_pull_inside_python(numpy_source, source, attempt
     # can prove a pull was inside Python when the script exited.
     if source == "tee":
         assert in_flight == "True"
+
+
+def test_close_inside_a_pull_does_not_wait_on_itself():
+    """close() from the thread holding a ticket waits only for the others."""
+    code, out, err = _run(
+        _in_flight(0, inside="print(xdf.close(pull_timeout_secs=float('inf')))")
+    )
+    assert code == 0, err
+    assert out.split() == ["True"]
+
+
+def test_forked_child_does_not_inherit_pulls_in_flight():
+    code, out, err = _run(
+        _in_flight(3)
+        + """
+    import os, sys
+    pid = os.fork()
+    if pid == 0:
+        t0 = time.monotonic()
+        ok = xdf.close(pull_timeout_secs=1.0)
+        print(ok, time.monotonic() - t0 < 0.5)
+        sys.stdout.flush()
+        os._exit(0)
+    os.waitpid(pid, 0)
+    os._exit(0)
+"""
+    )
+    assert code == 0, err
+    assert out.split() == ["True", "True"]
+
+
+def test_exit_warns_when_a_pull_outlives_the_timeout():
+    """The atexit close() names the timeout instead of stalling silently."""
+    code, out, err = _run(_in_flight(30) + "\n    print('ok')\n")
+    assert out.split() == ["ok"]
+    assert "pull_timeout_secs" in err
+
+
+def test_ctrl_c_interrupts_an_unbounded_close():
+    code, out, err = _run(
+        _in_flight(6)
+        + """
+    import os, signal, sys
+    t0 = time.monotonic()
+    threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+    try:
+        xdf.close(pull_timeout_secs=float("inf"))
+        print("returned")
+    except KeyboardInterrupt:
+        print("interrupted", time.monotonic() - t0 < 2)
+    sys.stdout.flush()
+    os._exit(0)
+"""
+    )
+    assert code == 0, err
+    assert out.split() == ["interrupted", "True"]

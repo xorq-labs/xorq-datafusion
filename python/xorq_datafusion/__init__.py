@@ -6,6 +6,8 @@ to register user-defined scalar, aggregate and window functions.
 """
 
 import atexit
+import os
+import warnings
 from abc import ABCMeta, abstractmethod
 from collections.abc import Callable
 
@@ -63,7 +65,24 @@ def close(timeout_secs=None, pull_timeout_secs=2.0):
     return _runtime.shutdown(timeout_secs, pull_timeout_secs)
 
 
-atexit.register(close)
+def _close_at_exit():
+    if not close():
+        warnings.warn(
+            "xorq_datafusion: a reader or Python callback was still running when "
+            "close() stopped waiting at exit (pull_timeout_secs); finalizing the "
+            "interpreter may crash the process",
+            RuntimeWarning,
+            stacklevel=1,
+        )
+
+
+atexit.register(_close_at_exit)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_runtime._before_fork,
+        after_in_parent=_runtime._after_fork_in_parent,
+        after_in_child=_runtime._after_fork_in_child,
+    )
 
 __all__ = [
     "AbstractTableProvider",

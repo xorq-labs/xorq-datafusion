@@ -50,27 +50,49 @@ impl TokioRuntime {
     ///
     /// Returns `False` when some pull or callback was still inside Python at
     /// the deadline. Every later query that reads a Python-backed table or calls
-    /// a Python callback fails: this is meant for interpreter exit.
+    /// a Python callback fails: this is meant for interpreter exit. A signal
+    /// handler that raises (Ctrl-C) ends the wait with its exception, leaving the
+    /// runtime up.
     #[pyo3(signature = (timeout_secs=None, pull_timeout_secs=None))]
     fn shutdown(
         &self,
         py: Python,
         timeout_secs: Option<u64>,
         pull_timeout_secs: Option<f64>,
-    ) -> bool {
+    ) -> PyResult<bool> {
+        use std::time::{Duration, Instant};
+        // Waits this long at most between signal checks.
+        const SLICE: Duration = Duration::from_millis(100);
         // NaN and negatives mean no wait; too large for a Duration (inf) means no
         // limit.
         let pull_timeout = match pull_timeout_secs {
-            None => std::time::Duration::ZERO,
-            Some(secs) => std::time::Duration::try_from_secs_f64(secs.max(0.0))
-                .unwrap_or(std::time::Duration::MAX),
+            None => Duration::ZERO,
+            Some(secs) => Duration::try_from_secs_f64(secs.max(0.0)).unwrap_or(Duration::MAX),
         };
+        let deadline = Instant::now().checked_add(pull_timeout);
         // GIL released for both waits: an in-flight pull needs it to finish.
-        py.detach(|| {
-            let quiesced = crate::utils::quiesce_python_pulls(pull_timeout);
-            crate::utils::shutdown_runtime(timeout_secs);
-            quiesced
-        })
+        let quiesced = loop {
+            let left = deadline.map_or(SLICE, |d| d.saturating_duration_since(Instant::now()));
+            let quiesced = py.detach(|| crate::utils::quiesce_python_pulls(left.min(SLICE)));
+            if quiesced || deadline.is_some() && left <= SLICE {
+                break quiesced;
+            }
+            py.check_signals()?;
+        };
+        py.detach(|| crate::utils::shutdown_runtime(timeout_secs));
+        Ok(quiesced)
+    }
+
+    fn _before_fork(&self) {
+        crate::utils::gate_before_fork();
+    }
+
+    fn _after_fork_in_parent(&self) {
+        crate::utils::gate_after_fork_in_parent();
+    }
+
+    fn _after_fork_in_child(&self) {
+        crate::utils::gate_after_fork_in_child();
     }
 }
 
