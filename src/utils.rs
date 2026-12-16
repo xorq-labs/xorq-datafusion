@@ -136,11 +136,23 @@ static PYTHON_GATE: PythonGate = PythonGate {
 
 /// Permission to be inside Python from a thread Python does not own; returned
 /// on drop. Only [`enter_python`] makes one: dropping a ticket that was never
-/// counted would underflow `in_flight`.
-pub(crate) struct GateTicket(());
+/// counted would underflow `in_flight`. Not `Send`: it is counted in
+/// [`TICKETS_HELD`] by the thread that took it, so it must be returned there.
+pub(crate) struct GateTicket(std::marker::PhantomData<*const ()>);
+
+thread_local! {
+    /// Tickets this thread holds. `close()` called from inside a pull or a
+    /// callback (reader code, a generator's `finally`) must not wait on them:
+    /// they come back only after `close()` returns.
+    static TICKETS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The gate's lock, held across `fork` (see [`gate_before_fork`]).
+    static FORK_GUARD: std::cell::RefCell<Option<std::sync::MutexGuard<'static, GateState>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 impl Drop for GateTicket {
     fn drop(&mut self) {
+        TICKETS_HELD.set(TICKETS_HELD.get() - 1);
         let gate = &PYTHON_GATE;
         let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
         state.in_flight -= 1;
@@ -157,7 +169,27 @@ pub(crate) fn enter_python() -> Option<GateTicket> {
         return None;
     }
     state.in_flight += 1;
-    Some(GateTicket(()))
+    TICKETS_HELD.set(TICKETS_HELD.get() + 1);
+    Some(GateTicket(std::marker::PhantomData))
+}
+
+/// `os.register_at_fork` hooks. The child keeps only the forking thread, so
+/// tickets held by every other thread would never come back and its `close()`
+/// would wait out its timeout. The lock is held across the fork so the child
+/// never inherits it locked by a thread that no longer exists.
+pub fn gate_before_fork() {
+    let guard = PYTHON_GATE.state.lock().unwrap_or_else(|e| e.into_inner());
+    FORK_GUARD.set(Some(guard));
+}
+
+pub fn gate_after_fork_in_parent() {
+    FORK_GUARD.take();
+}
+
+pub fn gate_after_fork_in_child() {
+    if let Some(mut state) = FORK_GUARD.take() {
+        state.in_flight = TICKETS_HELD.get();
+    }
 }
 
 /// Whether [`quiesce_python_pulls`] has closed the gate. `false` holds only
@@ -324,16 +356,17 @@ impl Drop for GatedPull {
 /// finalization, as before.
 ///
 /// Must be called with the GIL released: the pulls being waited on need it to
-/// finish.
+/// finish. Tickets held by the calling thread are not waited on.
 pub fn quiesce_python_pulls(timeout: std::time::Duration) -> bool {
     let gate = &PYTHON_GATE;
+    let own = TICKETS_HELD.get();
     let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
     state.closed = true;
     let (state, _) = gate
         .idle
-        .wait_timeout_while(state, timeout, |s| s.in_flight > 0)
+        .wait_timeout_while(state, timeout, |s| s.in_flight > own)
         .unwrap_or_else(|e| e.into_inner());
-    state.in_flight == 0
+    state.in_flight <= own
 }
 
 /// Streams that may hold a dedicated pull thread at once, process-wide.
