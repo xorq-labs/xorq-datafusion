@@ -101,8 +101,12 @@ class Accumulator(metaclass=ABCMeta):
         """Update the state with a batch of input values."""
 
     @abstractmethod
-    def merge(self, states: pa.Array) -> None:
-        """Merge intermediate states produced by other accumulators."""
+    def merge(self, *states: pa.Array) -> None:
+        """
+        Merge intermediate states produced by other accumulators.
+
+        Receives one array per ``state_type`` field, in that order.
+        """
 
     @abstractmethod
     def evaluate(self) -> pa.Scalar:

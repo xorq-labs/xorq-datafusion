@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use pyo3::{prelude::*, types::PyTuple};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 
 use crate::common::data_type::PyScalarValue;
 use crate::expr::PyExpr;
 use crate::pyarrow_util::arrays_to_pyarrow;
 use crate::utils::{parse_volatility, with_python};
-use datafusion::arrow::array::{Array, ArrayRef};
+use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::datatypes::DataType;
-use datafusion::arrow::pyarrow::{PyArrowType, ToPyArrow};
+use datafusion::arrow::pyarrow::PyArrowType;
 use datafusion::common::ScalarValue;
 use datafusion::error::Result;
 use datafusion_expr::{create_udaf, Accumulator, AccumulatorFactoryFunction, AggregateUDF};
@@ -70,10 +70,10 @@ impl Accumulator for RustAccumulator {
 
     fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
         with_python("UDAF merge", |py| {
-            let state = states[0].to_data().to_pyarrow(py)?;
+            let py_args = PyTuple::new(py, arrays_to_pyarrow(states, py)?)?;
             self.accum
                 .bind(py)
-                .call_method1("merge", (state,))
+                .call_method1("merge", py_args)
                 .map(|_| ())
         })
     }
@@ -121,6 +121,11 @@ impl PyAggregateUDF {
         state_type: PyArrowType<Vec<DataType>>,
         volatility: &str,
     ) -> PyResult<Self> {
+        if state_type.0.is_empty() {
+            return Err(PyValueError::new_err(
+                "state_type must have at least one field",
+            ));
+        }
         let function = create_udaf(
             name,
             input_type.0,
