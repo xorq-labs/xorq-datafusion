@@ -85,14 +85,6 @@ impl TokioRuntime {
         quiesced
     }
 
-    fn _before_fork(&self) {
-        crate::utils::gate_before_fork();
-    }
-
-    fn _after_fork_in_parent(&self) {
-        crate::utils::gate_after_fork_in_parent();
-    }
-
     fn _after_fork_in_child(&self) {
         crate::utils::gate_after_fork_in_child();
     }
