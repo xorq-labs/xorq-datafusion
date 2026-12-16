@@ -135,3 +135,66 @@ def test_group_by_merges_every_partial_state():
         for b, s in zip(rb.column(0).to_pylist(), rb.column(1).to_pylist(), strict=True)
     }
     assert got == {k: float(sum(x for x in xs if x % 3 == k)) for k in range(3)}
+
+
+class Mean(Accumulator):
+    """A two-field state: running sum and count."""
+
+    def __init__(self):
+        self._sum, self._count = 0.0, 0
+
+    def state(self) -> list[pa.Scalar]:
+        return [pa.scalar(self._sum), pa.scalar(self._count)]
+
+    def update(self, values: pa.Array) -> None:
+        self._sum += pc.sum(values).as_py() or 0.0
+        self._count += len(values)
+
+    def merge(self, sums: pa.Array, counts: pa.Array) -> None:
+        self._sum += pc.sum(sums).as_py() or 0.0
+        self._count += pc.sum(counts).as_py() or 0
+
+    def evaluate(self) -> pa.Scalar:
+        return pa.scalar(self._sum / self._count)
+
+
+def test_merge_gets_every_state_field():
+    """merge() gets one array per state_type field, across partitions."""
+    ctx = SessionContext(
+        config=SessionConfig().with_target_partitions(4).with_batch_size(64)
+    )
+    xs = list(range(1_000))
+    batches = [
+        pa.RecordBatch.from_arrays(
+            [
+                pa.array(xs[s : s + 50], pa.float64()),
+                pa.array([x % 3 for x in xs[s : s + 50]]),
+            ],
+            names=["a", "b"],
+        )
+        for s in range(0, len(xs), 50)
+    ]
+    ctx.register_record_batches("t", [batches])
+    ctx.register_udaf(
+        udaf(
+            Mean,
+            [pa.float64()],
+            pa.float64(),
+            [pa.float64(), pa.int64()],
+            volatility="immutable",
+        )
+    )
+
+    result = ctx.sql("select b, mean(a) as m from t group by b order by b")
+    got = {
+        b: m
+        for rb in result.collect()
+        for b, m in zip(rb.column(0).to_pylist(), rb.column(1).to_pylist(), strict=True)
+    }
+    groups = {k: [x for x in xs if x % 3 == k] for k in range(3)}
+    assert got == {k: sum(g) / len(g) for k, g in groups.items()}
+
+
+def test_empty_state_type_is_rejected():
+    with pytest.raises(ValueError, match="state_type"):
+        udaf(Mean, [pa.float64()], pa.float64(), [], volatility="immutable")
