@@ -122,7 +122,6 @@ struct PythonGate {
 }
 
 struct GateState {
-    closed: bool,
     in_flight: usize,
     /// Tickets held by threads that are closing (a live [`Closing`]): they
     /// come back only after the close ends, so no closing thread waits on them.
@@ -130,10 +129,9 @@ struct GateState {
 }
 
 impl PythonGate {
-    const fn new(closed: bool, in_flight: usize) -> Self {
+    const fn new(in_flight: usize) -> Self {
         Self {
             state: std::sync::Mutex::new(GateState {
-                closed,
                 in_flight,
                 closing_held: 0,
             }),
@@ -142,7 +140,13 @@ impl PythonGate {
     }
 }
 
-static FIRST_GATE: PythonGate = PythonGate::new(false, 0);
+static FIRST_GATE: PythonGate = PythonGate::new(0);
+
+/// Whether [`close_python_gate`] has run. Outside the gate's lock so a forked
+/// child inherits it even when another thread held that lock at fork; set and
+/// read under the lock everywhere else, so it orders with `in_flight`. Never
+/// reset.
+static GATE_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The gate in use: [`FIRST_GATE`], or in a forked child the one
 /// [`gate_after_fork_in_child`] made.
@@ -185,7 +189,7 @@ pub(crate) fn enter_python() -> Option<GateTicket> {
         .state
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if state.closed {
+    if GATE_CLOSED.load(std::sync::atomic::Ordering::SeqCst) {
         return None;
     }
     state.in_flight += 1;
@@ -196,10 +200,10 @@ pub(crate) fn enter_python() -> Option<GateTicket> {
 /// The `os.register_at_fork` child hook. The child keeps only the forking
 /// thread: tickets held by every other thread would never come back, and the
 /// gate's lock may be held by one of them. So the child gets a fresh gate
-/// counting only this thread's tickets, and the old one is abandoned.
+/// counting only this thread's tickets, and the old one is abandoned. Whether
+/// it is closed carries over in [`GATE_CLOSED`].
 pub fn gate_after_fork_in_child() {
-    let closed = python_gate().state.try_lock().is_ok_and(|s| s.closed);
-    let fresh = Box::leak(Box::new(PythonGate::new(closed, TICKETS_HELD.get())));
+    let fresh = Box::leak(Box::new(PythonGate::new(TICKETS_HELD.get())));
     PYTHON_GATE.store(fresh, std::sync::atomic::Ordering::Release);
 }
 
@@ -207,11 +211,7 @@ pub fn gate_after_fork_in_child() {
 /// at the time of the call: the gate may close right after, and then waits
 /// for the tickets already handed out before the interpreter finalizes.
 fn python_gate_closed() -> bool {
-    python_gate()
-        .state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .closed
+    GATE_CLOSED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The error for any Python entry refused once the gate is closed; `what`
@@ -368,7 +368,7 @@ pub fn close_python_gate() -> Closing {
     let gate = python_gate();
     let own = TICKETS_HELD.get();
     let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.closed = true;
+    GATE_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     state.closing_held += own;
     gate.idle.notify_all();
     Closing { gate, own }
