@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-17
+### Details
+#### Added
+- Add native mode aggregate function by @mesejo in [#80](https://github.com/xorq-labs/xorq-datafusion/pull/80)
+- Add map_concat scalar function by @mesejo in [#81](https://github.com/xorq-labs/xorq-datafusion/pull/81)
+- Add json_get family of functions by @mesejo in [#82](https://github.com/xorq-labs/xorq-datafusion/pull/82)
+- Address code review by @mesejo
+- Address review round 1 by @mesejo
+
+#### Changed
+- Publish releases with PyPI trusted publishing by @mesejo in [#83](https://github.com/xorq-labs/xorq-datafusion/pull/83)
+
+#### Fixed
+- Pass every state column to merge by @mesejo in [#84](https://github.com/xorq-labs/xorq-datafusion/pull/84)
+- Close the exit gate's remaining gaps by @mesejo
+- Count a closer's own tickets for the whole close by @mesejo
+- Keep the gate closed in a child forked mid-lock by @mesejo in [#85](https://github.com/xorq-labs/xorq-datafusion/pull/85)
+
 ## [0.4.0] - 2026-12-02
 ### Details
 **Breaking:** xorq-datafusion now runs DataFusion 56. FFI table providers must be built against DataFusion 56 to register; `batchcorder_datafusion.TeeTableProvider` 55.x no longer registers, use `xorq_datafusion.TeeTableProvider` instead.
