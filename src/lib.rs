@@ -70,10 +70,13 @@ impl TokioRuntime {
             Some(secs) => Duration::try_from_secs_f64(secs.max(0.0)).unwrap_or(Duration::MAX),
         };
         let deadline = Instant::now().checked_add(pull_timeout);
+        // Held across every slice, so another closer never counts this thread's
+        // tickets as in flight between two slices.
+        let closing = crate::utils::close_python_gate();
         // GIL released for both waits: an in-flight pull needs it to finish.
         let quiesced = loop {
             let left = deadline.map_or(SLICE, |d| d.saturating_duration_since(Instant::now()));
-            let quiesced = py.detach(|| crate::utils::quiesce_python_pulls(left.min(SLICE)));
+            let quiesced = py.detach(|| closing.wait(left.min(SLICE)));
             if quiesced || deadline.is_some() && left <= SLICE {
                 break Ok(quiesced);
             }
@@ -81,6 +84,7 @@ impl TokioRuntime {
                 break Err(interrupted);
             }
         };
+        drop(closing);
         py.detach(|| crate::utils::shutdown_runtime(timeout_secs));
         quiesced
     }

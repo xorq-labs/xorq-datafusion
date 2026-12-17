@@ -95,7 +95,7 @@ fn try_speculate(read_ahead: ReadAhead) -> Option<Credit> {
 /// * Under [`ReadAhead::Buffered`] it may be called for batches the query never
 ///   consumes; under [`ReadAhead::OnDemand`] it is not.
 /// * It is dropped on the blocking pool too (see [`PullGuard`]), so destroying
-///   the Python objects it owns may take the GIL. Once [`quiesce_python_pulls`]
+///   the Python objects it owns may take the GIL. Once [`close_python_gate`]
 ///   has closed the gate it is leaked instead, never dropped: cleanup that only
 ///   runs on drop (a generator's `finally`) does not run.
 pub type BatchPull = Box<dyn FnMut() -> Option<Result<RecordBatch>> + Send>;
@@ -112,7 +112,7 @@ pub type BatchPull = Box<dyn FnMut() -> Option<Result<RecordBatch>> + Send>;
 /// CPython 3.14 hangs the thread instead.
 ///
 /// So every pull and every reader disposal holds a ticket from this gate, and
-/// the `atexit` hook ([`quiesce_python_pulls`]) closes it and waits, with the
+/// the `atexit` hook ([`close_python_gate`]) closes it and waits, with the
 /// GIL released, for the tickets out to come back. A closed gate refuses new
 /// tickets: a stream whose next pull is refused ends with an error, and a reader
 /// whose disposal is refused is leaked -- the process is exiting.
@@ -124,8 +124,8 @@ struct PythonGate {
 struct GateState {
     closed: bool,
     in_flight: usize,
-    /// Tickets held by threads now inside [`quiesce_python_pulls`]: they come
-    /// back only after it returns, so no closing thread waits on them.
+    /// Tickets held by threads that are closing (a live [`Closing`]): they
+    /// come back only after the close ends, so no closing thread waits on them.
     closing_held: usize,
 }
 
@@ -179,7 +179,7 @@ impl Drop for GateTicket {
     }
 }
 
-/// A ticket, or `None` once [`quiesce_python_pulls`] has closed the gate.
+/// A ticket, or `None` once [`close_python_gate`] has closed the gate.
 pub(crate) fn enter_python() -> Option<GateTicket> {
     let mut state = python_gate()
         .state
@@ -203,7 +203,7 @@ pub fn gate_after_fork_in_child() {
     PYTHON_GATE.store(fresh, std::sync::atomic::Ordering::Release);
 }
 
-/// Whether [`quiesce_python_pulls`] has closed the gate. `false` holds only
+/// Whether [`close_python_gate`] has closed the gate. `false` holds only
 /// at the time of the call: the gate may close right after, and then waits
 /// for the tickets already handed out before the interpreter finalizes.
 fn python_gate_closed() -> bool {
@@ -266,7 +266,7 @@ pub(crate) fn with_python<T, E: IntoDataFusionError>(
     };
     note_python_on_worker(site);
     // The ticket outlives the GIL: it is returned only after `attach` released
-    // it, so `quiesce_python_pulls` never waits on a thread that holds the GIL.
+    // it, so [`Closing::wait`] never waits on a thread that holds the GIL.
     Python::attach(f).map_err(IntoDataFusionError::into_datafusion_error)
 }
 
@@ -360,29 +360,51 @@ impl Drop for GatedPull {
     }
 }
 
-/// Close the gate and wait up to `timeout` (`Duration::ZERO`: do not wait;
-/// `Duration::MAX`: no limit) for every pull already inside Python to return.
-/// Returns `false` if some are still running at the deadline (a pull blocked on
-/// something that never comes); those can still take the process down at
-/// finalization, as before.
-///
-/// Must be called with the GIL released: the pulls being waited on need it to
-/// finish. Tickets held by threads inside this call, the caller's included,
-/// are not waited on.
-pub fn quiesce_python_pulls(timeout: std::time::Duration) -> bool {
+/// Close the gate. Until the returned [`Closing`] drops, the calling thread's
+/// own tickets count as closing: no [`Closing::wait`], on this thread or any
+/// other, waits on them. Hold it for the whole close, across every wait, so
+/// another closer never sees those tickets as in flight between two waits.
+pub fn close_python_gate() -> Closing {
     let gate = python_gate();
     let own = TICKETS_HELD.get();
     let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
     state.closed = true;
     state.closing_held += own;
     gate.idle.notify_all();
-    let (mut state, _) = gate
-        .idle
-        .wait_timeout_while(state, timeout, |s| s.in_flight > s.closing_held)
-        .unwrap_or_else(|e| e.into_inner());
-    let quiesced = state.in_flight <= state.closing_held;
-    state.closing_held -= own;
-    quiesced
+    Closing { gate, own }
+}
+
+/// The calling thread's share of a close, from [`close_python_gate`].
+pub struct Closing {
+    gate: &'static PythonGate,
+    own: usize,
+}
+
+impl Closing {
+    /// Wait up to `timeout` (`Duration::ZERO`: do not wait; `Duration::MAX`:
+    /// no limit) for every pull inside Python to return, except those held by
+    /// closing threads. Returns `false` if some are still running at the
+    /// deadline (a pull blocked on something that never comes); those can
+    /// still take the process down at finalization, as before.
+    ///
+    /// Must be called with the GIL released: the pulls being waited on need it
+    /// to finish.
+    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+        let state = self.gate.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = self
+            .gate
+            .idle
+            .wait_timeout_while(state, timeout, |s| s.in_flight > s.closing_held)
+            .unwrap_or_else(|e| e.into_inner());
+        state.in_flight <= state.closing_held
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closing_held -= self.own;
+    }
 }
 
 /// Streams that may hold a dedicated pull thread at once, process-wide.
